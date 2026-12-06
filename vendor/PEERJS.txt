@@ -1,0 +1,3 @@
+PeerJS 1.5.4 (MIT)
+https://github.com/peers/peerjs
+Vendored from the same build used by the Titan race in this repository.
