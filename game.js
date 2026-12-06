@@ -96,34 +96,100 @@ function peerOpts(){
   ]}};
 }
 
+const CROWN = '<svg class="crown" viewBox="0 0 64 36" width="2.4em" height="1.3em" aria-hidden="true"><path fill="#ffd76a" d="M4 28 L12 8 L24 18 L32 3 L40 18 L52 8 L60 28 Z"/><rect x="6" y="28" width="52" height="6" rx="2" fill="#ffe7a3"/></svg>';
+/* Procedural host music (no external file). Phones never start the loop. */
 const Sound = (()=>{
-  let ac=null, master=null, muted=localStorage.getItem('sr-muted')==='1';
+  let ac=null, master=null, musicBus=null, sfxBus=null;
+  let muted=localStorage.getItem('sr-muted')==='1';
+  let musicOn=localStorage.getItem('sr-music')!=='0';
+  let musicVol=Math.max(0, Math.min(1, Number(localStorage.getItem('sr-music-vol')||.55)));
+  let role='player', intensity=.15, step=0, musicTimer=null;
+  const SCALE=[220,246.94,261.63,293.66,329.63,392,329.63,293.66];
   function ctx(){
-    if(!ac){ try{ ac=new (window.AudioContext||window.webkitAudioContext)(); master=ac.createGain(); master.gain.value=muted?0:.45; master.connect(ac.destination);}catch(e){} }
+    if(!ac){
+      try{
+        ac=new (window.AudioContext||window.webkitAudioContext)();
+        master=ac.createGain(); master.gain.value=muted?0:.95; master.connect(ac.destination);
+        musicBus=ac.createGain(); musicBus.gain.value=musicOn?musicVol*.22:0; musicBus.connect(master);
+        sfxBus=ac.createGain(); sfxBus.gain.value=.9; sfxBus.connect(master);
+      }catch(e){ ac=null; }
+    }
     if(ac && ac.state==='suspended') ac.resume();
     return ac;
   }
-  function tone(f,dur,type,vol,when,slide){
-    const a=ctx(); if(!a) return;
+  function tone(f,dur,type,vol,when,slide,bus){
+    const a=ctx(); if(!a||!master) return;
+    const dest=bus||sfxBus||master;
     const t=a.currentTime+(when||0);
     const o=a.createOscillator(), g=a.createGain();
-    o.type=type||'sine'; o.frequency.setValueAtTime(f,t);
-    if(slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, slide), t+dur);
-    g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(vol||.12, t+.012);
+    o.type=type||'sine'; o.frequency.setValueAtTime(Math.max(40,f), t);
+    if(slide) o.frequency.exponentialRampToValueAtTime(Math.max(40,slide), t+dur);
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(vol||.1, t+.012);
     g.gain.exponentialRampToValueAtTime(.0001, t+dur);
-    o.connect(g); g.connect(master); o.start(t); o.stop(t+dur+.03);
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t+dur+.03);
   }
+  function beginMusic(){
+    if(role!=='host' || musicTimer) return;
+    if(!ctx() || !musicBus) return;
+    const dur=2, buf=ac.createBuffer(1, ac.sampleRate*dur, ac.sampleRate), d=buf.getChannelData(0);
+    for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*.2;
+    const src=ac.createBufferSource(); src.buffer=buf; src.loop=true;
+    const filt=ac.createBiquadFilter(); filt.type='lowpass'; filt.frequency.value=420;
+    const ng=ac.createGain(); ng.gain.value=.035;
+    src.connect(filt); filt.connect(ng); ng.connect(musicBus); src.start();
+    musicTimer=setInterval(()=>{
+      if(role!=='host') return;
+      const gap=intensity>.82?1:intensity>.5?2:4;
+      if(step%gap===0){
+        const f=SCALE[step%SCALE.length]*(intensity>.7?1.5:1);
+        tone(f, intensity>.8?.16:.42, 'triangle', .03+intensity*.025, 0, 0, musicBus);
+        if(step%8===0) tone(110, .55, 'sine', .045, 0, 0, musicBus);
+      }
+      step++;
+    }, 150);
+  }
+  function applyMusic(){ if(musicBus) musicBus.gain.value=musicOn?musicVol*.22:0; }
   return {
-    unlock:ctx, get muted(){return muted;},
-    toggle(){ muted=!muted; localStorage.setItem('sr-muted', muted?'1':'0'); if(master) master.gain.value=muted?0:.45; return muted; },
-    dock(){ tone(520,.08,'sine',.1); tone(780,.1,'sine',.08,.06); },
-    question(){ tone(660,.07,'triangle',.08); tone(880,.09,'triangle',.06,.07); },
-    reveal(ok){ if(ok) [523,659,784].forEach((f,i)=>tone(f,.26,'triangle',.09,i*.06)); else tone(200,.28,'sawtooth',.04,0,120); },
-    win(){ [392,523,659,784,1046].forEach((f,i)=>tone(f,.36,'triangle',.1,i*.11)); },
-    tick(){ tone(980,.035,'square',.03); }
+    setRole(r){ role=r; },
+    unlock(){ ctx(); if(role==='host') beginMusic(); },
+    get muted(){ return muted; },
+    get musicOn(){ return musicOn; },
+    get musicVol(){ return musicVol; },
+    toggle(){ muted=!muted; localStorage.setItem('sr-muted', muted?'1':'0'); if(master) master.gain.value=muted?0:.95; return muted; },
+    toggleMusic(){ musicOn=!musicOn; localStorage.setItem('sr-music', musicOn?'1':'0'); applyMusic(); if(musicOn) beginMusic(); return musicOn; },
+    setMusicVol(v){ musicVol=Math.max(0, Math.min(1, v)); localStorage.setItem('sr-music-vol', String(musicVol)); applyMusic(); },
+    setIntensity(v){ intensity=Math.max(0, Math.min(1, v)); },
+    scene(phase){
+      if(role!=='host') return;
+      if(phase==='question') intensity=Math.max(intensity,.3);
+      else if(phase==='countdown') intensity=.45;
+      else if(phase==='reveal') intensity=.4;
+      else if(phase==='end') intensity=.55;
+      else intensity=.12;
+    },
+    dock(){ tone(523,.09,'sine',.1); tone(784,.14,'sine',.08,.07); tone(1046,.18,'triangle',.05,.12); },
+    question(){ tone(659,.08,'triangle',.08); tone(880,.12,'triangle',.06,.08); },
+    reveal(ok){ if(ok) [523,659,784,1046].forEach((f,i)=>tone(f,.32,'triangle',.09,i*.07)); else tone(196,.32,'sawtooth',.045,0,110); },
+    tick(){ tone(intensity>.75?1480:990, .04, 'square', .045); },
+    count(sec){ tone(sec<=1?880:440+sec*40, sec<=1?.4:.14, 'sine', .14); },
+    lock(){ tone(720,.05,'square',.05); tone(960,.04,'square',.03,.04); },
+    whoosh(){ tone(160,.28,'sawtooth',.04,0,640); tone(520,.18,'sine',.03,.04,160); },
+    checkpoint(){ [523,784,1046].forEach((f,i)=>tone(f,.28,'triangle',.08,i*.07)); },
+    drum(place){
+      for(let i=0;i<12;i++) tone(78+i*7, .06, 'sine', .06, i*.055);
+      const chord=place===1?[523,659,784,1046]:place===2?[440,554,659]:[392,494,587];
+      chord.forEach((f,i)=>tone(f,.4,'triangle',.1,.72+i*.06));
+    },
+    triumph(){
+      intensity=.92;
+      [392,523,659,784,1046,1318].forEach((f,i)=>tone(f,.5,'triangle',.11,i*.11));
+      tone(196,1.4,'sine',.05,0);
+      tone(784,.8,'sine',.04,.4);
+    }
   };
 })();
-document.addEventListener('pointerdown', ()=>Sound.unlock(), {once:false});
+document.addEventListener('pointerdown', ()=>Sound.unlock());
 
 function spineSVG(){
   const cx=200;
@@ -225,28 +291,34 @@ function startBG(){
     requestAnimationFrame(frame);
   })();
 }
-function burst(n, x, y){
-  const cv=$('#fx'); if(!cv) return;
-  const ctx=cv.getContext('2d');
-  cv.width=innerWidth; cv.height=innerHeight;
-  const cols=['#3ee7ff','#ff2d95','#ffb020','#c6ff4a','#fff','#d07bff'];
-  const P=[];
-  for(let i=0;i<n;i++){
-    const a=Math.random()*6.283, sp=1+Math.random()*6;
-    P.push({x:x*cv.width, y:y*cv.height, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-2, r:1.5+Math.random()*3, c:cols[i%cols.length], l:0, L:60+Math.random()*50});
-  }
-  (function tick(){
-    ctx.clearRect(0,0,cv.width,cv.height);
-    let alive=false;
-    for(const p of P){
-      if(p.l++>p.L) continue; alive=true;
-      p.vy+=.04; p.x+=p.vx; p.y+=p.vy;
-      ctx.globalAlpha=1-p.l/p.L; ctx.fillStyle=p.c;
-      ctx.fillRect(p.x, p.y, p.r, p.r*1.6);
+const FX=(()=>{
+  let P=[], run=false, ctx=null, cv=null;
+  function burst(n,x,y,colors){
+    cv=$('#fx'); if(!cv) return;
+    if(!run){ cv.width=innerWidth; cv.height=innerHeight; }
+    ctx=cv.getContext('2d');
+    const cols=(colors&&colors.length)?colors:['#3ee7ff','#ff2d95','#ffb020','#c6ff4a','#fff','#d07bff'];
+    for(let i=0;i<n;i++){
+      const a=Math.random()*6.283, sp=1.2+Math.random()*5.5;
+      P.push({x:x*cv.width,y:y*cv.height,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-2.2,r:1.5+Math.random()*2.8,c:cols[i%cols.length],l:0,L:55+Math.random()*40});
     }
-    if(alive) requestAnimationFrame(tick); else ctx.clearRect(0,0,cv.width,cv.height);
-  })();
-}
+    if(!run){ run=true; requestAnimationFrame(tick); }
+  }
+  function tick(){
+    if(!ctx||!cv){ run=false; return; }
+    ctx.clearRect(0,0,cv.width,cv.height);
+    P=P.filter(p=>p.l<=p.L);
+    for(const p of P){
+      p.l++; p.vy+=.045; p.x+=p.vx; p.y+=p.vy;
+      ctx.globalAlpha=Math.max(0,1-p.l/p.L); ctx.fillStyle=p.c;
+      ctx.fillRect(p.x,p.y,p.r,p.r*1.5);
+    }
+    if(P.length) requestAnimationFrame(tick);
+    else { run=false; ctx.clearRect(0,0,cv.width,cv.height); }
+  }
+  return {burst};
+})();
+function burst(n,x,y,colors){ FX.burst(n,x,y,colors); }
 
 let QUESTIONS = [];
 function validateQuestions(data){
@@ -276,10 +348,11 @@ function confirmModal(title, text, okLabel, onOk){
 
 /* ===================== HOST ===================== */
 function Host(){
+  Sound.setRole('host');
   const H={
     pin:null, peer:null, players:new Map(), teams:new Map(), teamOrder:[],
     phase:'boot', qi:-1, qStart:0, qEnd:0, cdEnd:0, timer:null, raf:0,
-    net:'connecting', lastPct:null, scoredQi:-1, seq:1, revealPlayed:false, animating:false, restored:false
+    net:'connecting', lastPct:null, scoredQi:-1, seq:1, revealPlayed:false, animating:false, restored:false, cele:[]
   };
   window.__host=H;
   const app=$('#app');
@@ -431,6 +504,7 @@ function Host(){
       const tms=Math.max(0, Math.min(Date.now()-H.qStart, Q_MS));
       p.answers[H.qi]={a, t:tms};
       send(p, {t:'ack', qi:H.qi, a});
+      Sound.lock();
       save(); paintLive();
       const live=[...H.players.values()].filter(x=>x.connected);
       if(live.length && live.every(x=>x.answers[H.qi])){
@@ -533,7 +607,6 @@ function Host(){
     clearTimeout(H.timer); cancelAnimationFrame(H.raf);
     H.phase='end'; save(); render();
     broadcast(p=>finalMsg(p));
-    Sound.win(); burst(180, .62, .42);
   }
   function resetRace(){
     clearTimeout(H.timer); cancelAnimationFrame(H.raf);
@@ -585,6 +658,7 @@ function Host(){
       const fill=$('#tfill'), num=$('#tnum'), bar=$('#tbar');
       if(fill) fill.style.transform=`scaleX(${rem/Q_MS})`;
       const sec=Math.ceil(rem/1000);
+      Sound.setIntensity(1-rem/Q_MS);
       if(num && sec!==lastSec){ num.textContent=String(sec); if(sec<=5 && sec>0) Sound.tick(); lastSec=sec; }
       if(bar) bar.classList.toggle('low', rem<=5000);
       if(rem>0) H.raf=requestAnimationFrame(loop);
@@ -599,22 +673,32 @@ function Host(){
       const rem=Math.max(0, H.cdEnd-Date.now());
       const sec=Math.ceil(rem/1000);
       const el=$('#cdn');
-      if(el && sec!==last){ el.textContent=sec>0?String(sec):'יאללה'; last=sec; }
+      if(el && sec!==last){ el.textContent=sec>0?String(sec):'יאללה'; if(sec>0) Sound.count(sec); last=sec; }
       if(rem>0) H.raf=requestAnimationFrame(loop);
     };
     H.raf=requestAnimationFrame(loop);
   }
 
-  function header(extra){
+  function freshGame(){
+    confirmModal('משחק חדש?','החדר ייסגר, התלמידים ינותקו, והקבוצה הבאה תקבל קוד חדש.','משחק חדש', ()=>{
+      broadcast({t:'kicked', msg:'נפתח משחק חדש. סרקו את הקוד מחדש.'});
+      clearSave();
+      try{ H.peer && H.peer.destroy(); }catch(e){}
+      setTimeout(()=>{ location.href=dirURL().pathname+'?host=1'; }, 180);
+    });
+  }
+  function header(){
     const inGame=!['lobby','boot'].includes(H.phase);
     return `<header class="topbar">
       <div class="top-title"><div class="title">מסע לאורך חוט השדרה</div><div class="club">חוג רפואה בכירים · טכנודע</div></div>
       ${inGame?`<span class="chip bonus">${ICONS.bolt} בונוס מהירות פעיל</span><span class="chip">קוד חדר <b class="n">${esc(H.pin||'')}</b></span>`:''}
       <div class="tools">
-        <button class="ibtn" id="mute" title="השתקה">${Sound.muted?ICONS.mute:ICONS.sound}</button>
-        <button class="ibtn" id="full" title="מסך מלא">${ICONS.full}</button>
-        ${inGame?`<button class="ibtn" id="restart" title="התחלה מחדש">${ICONS.restart}</button>`:''}
-        ${extra||''}
+        <button type="button" class="ibtn" id="mute" title="השתקת כל הצלילים">${Sound.muted?ICONS.mute:ICONS.sound}</button>
+        <button type="button" class="btn-replay ${Sound.musicOn?'':'off'}" id="music">מוזיקה</button>
+        <input id="mvol" class="mvol" type="range" min="0" max="100" value="${Math.round(Sound.musicVol*100)}" aria-label="עוצמת מוזיקה">
+        <button type="button" class="ibtn" id="full" title="מסך מלא">${ICONS.full}</button>
+        ${inGame?'<button type="button" class="btn-replay" id="restart">סיבוב חוזר לאותה קבוצה</button>':''}
+        <button type="button" class="btn-fresh" id="newgame">משחק חדש</button>
       </div></header>`;
   }
   function statsHTML(){
@@ -716,9 +800,9 @@ function Host(){
     const fin=teams().find(t=>t.justFin);
     const mid=teams().find(t=>t.justMid);
     teams().forEach(t=>{ t.justFin=false; t.justMid=false; });
-    if(fin) showCross('קו הסיום: החלל התת־עכבישי');
-    else if(mid) showCross('תחנת ביניים: החלל האפידורלי');
-    if(fin || mid) burst(50, .5, .45);
+    if(fin){ showCross('קו הסיום: החלל התת־עכבישי'); Sound.checkpoint(); }
+    else if(mid){ showCross('תחנת ביניים: החלל האפידורלי'); Sound.checkpoint(); }
+    if(teams().some(t=>t.lastGain>0)) Sound.whoosh();
     setTimeout(()=>{ H.animating=false; }, 1200);
   }
   function showCross(text){
@@ -765,8 +849,38 @@ function Host(){
       <button id="act" class="${btn} wide">${label}</button>`;
   }
 
+  function clearCele(){ (H.cele||[]).forEach(clearTimeout); H.cele=[]; }
+  function stepHTML(t, place){
+    const medal=place===1?'זהב':place===2?'כסף':'ארד';
+    const body=t?`<div class="riser">${place===1?CROWN:''}<div class="medal m${place}">${medal}</div><div class="pname"${place===1?' id="winner"':''}>${esc(t.name)}</div><div class="pscore n">${fmt(t.score)}</div></div>`:'<div class="riser"></div>';
+    return `<div class="pstep p${place}" id="place-${place}">${body}<div class="block"><span>${place}</span></div></div>`;
+  }
+  function runCele(){
+    clearCele();
+    const r=ranked();
+    const steps=[[3,r[2]],[2,r[1]],[1,r[0]]].filter(([,t])=>t);
+    const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const rise=(place,t)=>{
+      document.getElementById('place-'+place)?.classList.add('on');
+      if(place===1){
+        $('#spot')?.classList.add('on');
+        Sound.triumph();
+        burst(110,.58,.4,[t.color,'#ffd76a','#fff']);
+        H.cele.push(setTimeout(()=>burst(60,.46,.28,[t.color,'#fff']),420));
+        H.cele.push(setTimeout(()=>burst(60,.72,.3,['#ffd76a',t.color]),820));
+      } else burst(32, place===2?.38:.74, .52, [t.color,'#fff']);
+    };
+    if(reduce){ steps.forEach(([p,t])=>{ Sound.drum(p); rise(p,t); }); return; }
+    steps.forEach(([p,t],i)=>{
+      const at=450+i*1700;
+      H.cele.push(setTimeout(()=>Sound.drum(p), at));
+      H.cele.push(setTimeout(()=>rise(p,t), at+620));
+    });
+  }
   function render(){
     cancelAnimationFrame(H.raf);
+    clearCele();
+    Sound.scene(H.phase);
     document.body.dataset.phase=H.phase;
     document.body.dataset.pin=H.pin||'';
     document.body.dataset.qi=String(H.qi);
@@ -777,7 +891,7 @@ function Host(){
     }
     if(H.phase==='lobby'){
       const url=joinLink();
-      app.innerHTML=`<div class="stage-wrap"><div class="stage"><div class="lobby">
+      app.innerHTML=`<div class="stage-wrap"><div class="stage">${header()}<div class="lobby">
         <div class="spine-col"><div class="spine-wrap">${spineInner(false)}</div></div>
         <div class="lobby-main">
           <div class="kicker"><i></i><span>מרוץ ידע חי · חוג רפואה בכירים</span><i></i></div>
@@ -800,7 +914,6 @@ function Host(){
           <div class="digits">${[...H.pin].map(d=>`<b>${d}</b>`).join('')}</div>
           <div class="joinurl">${esc(playLink().replace(/^https?:\/\//,''))}</div>
           <button id="act" class="btn-go" ${H.players.size?'':'disabled'}></button>
-          <button id="newcode" class="btn-ghost">קוד חדש</button>
         </aside>
       </div></div></div>`;
       try{ const q=qrcode(0,'M'); q.addData(url); q.make(); $('#qr').src=q.createDataURL(6,0); }catch(e){ console.error(e); }
@@ -840,25 +953,25 @@ function Host(){
       const r=ranked();
       const top=r[0];
       const reached=top && top.score>=TRACK_MAX;
-      const pod=[r[1], r[0], r[2]];
-      const places=['2','1','3'];
-      const card=(t, label, cls)=>t?`<div class="pod ${cls}" style="--c:${t.color}"><div class="place">מקום ${label}</div><div class="pn">${esc(t.name)}</div><div class="ps n">${fmt(t.score)}</div></div>`:'';
       const rest=r.slice(3).map((t,i)=>`<span style="border-color:${t.color}">${i+4}. ${esc(t.name)} · <bdi class="n">${fmt(t.score)}</bdi></span>`).join('');
       app.innerHTML=`<div class="stage-wrap"><div class="stage end">${header()}
         <div class="win-grid">
           <div class="spine-col"><div class="spine-wrap">${spineInner(true)}</div></div>
           <div class="win-copy">
             <div class="win-k">קו הסיום</div>
-            <div class="win-h">הצוות המנצח</div>
-            <div class="win-name" id="winner" style="--c:${top?top.color:'#fff'}">${top?esc(top.name):''}</div>
+            <div class="win-h">הפודיום</div>
             <p class="win-sub">${reached?'הגיעו לחלל התת־עכבישי':'הניקוד הגבוה ביותר במסע'}</p>
-            <div class="podium">${card(pod[0],'2','p2')}${card(pod[1],'1','p1')}${card(pod[2],'3','p3')}</div>
+            <div class="cele">
+              <div class="spot" id="spot"></div>
+              <div class="podium3d">${stepHTML(r[1],2)}${stepHTML(r[0],1)}${stepHTML(r[2],3)}</div>
+            </div>
             <div class="rest">${rest}</div>
-            <button id="act" class="btn-go" style="width:auto;padding:0 1.4em">משחק חדש</button>
+            <button type="button" id="replay" class="btn-replay big">סיבוב חוזר לאותה קבוצה</button>
           </div>
         </div></div></div>`;
       positionMarkers(false, true);
       bind();
+      runCele();
       return;
     }
   }
@@ -875,12 +988,13 @@ function Host(){
   function bind(){
     const act=$('#act'); if(act) act.onclick=primary;
     const mu=$('#mute'); if(mu) mu.onclick=()=>{ Sound.toggle(); mu.innerHTML=Sound.muted?ICONS.mute:ICONS.sound; };
+    const music=$('#music'); if(music) music.onclick=()=>{ const on=Sound.toggleMusic(); music.classList.toggle('off', !on); };
+    const vol=$('#mvol'); if(vol) vol.oninput=()=>Sound.setMusicVol(Number(vol.value)/100);
     const fu=$('#full'); if(fu) fu.onclick=()=>{ if(!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(()=>{}); else document.exitFullscreen?.(); };
-    const rs=$('#restart'); if(rs) rs.onclick=()=>confirmModal('התחלה מחדש?','הניקוד יימחק. הצוותים וקוד החדר נשארים.', 'התחלה מחדש', resetRace);
-    const nc=$('#newcode'); if(nc) nc.onclick=()=>confirmModal('קוד חדר חדש?','התלמידים ינותקו, וצריך לסרוק את הקוד מחדש.', 'קוד חדש', ()=>{
-      broadcast({t:'kicked', msg:'נפתח חדר חדש. סרקו את הקוד מחדש.'});
-      clearSave(); setTimeout(()=>{ location.href=dirURL().pathname+'?host=1'; }, 150);
-    });
+    const again=()=>confirmModal('סיבוב חוזר לאותה קבוצה?','הניקוד יימחק. הצוותים וקוד החדר נשארים.', 'סיבוב חוזר', resetRace);
+    const rs=$('#restart'); if(rs) rs.onclick=again;
+    const rp=$('#replay'); if(rp) rp.onclick=again;
+    const ng=$('#newgame'); if(ng) ng.onclick=freshGame;
     $$('[data-manage]').forEach(b=>b.onclick=()=>manageTeam(b.dataset.manage));
   }
   addEventListener('keydown', e=>{
@@ -918,6 +1032,7 @@ function Host(){
 
 /* ===================== PLAYER ===================== */
 function Player(){
+  Sound.setRole('player');
   const app=$('#app');
   const pinFromLink=(params.get('join')||'').replace(/\D/g,'').slice(0,4);
   const P={pin:pinFromLink, cid:null, name:'', team:'', peer:null, conn:null, everJoined:false, kicked:false, retryT:null, retries:0, lastPong:0, qi:-1, raf:0, gen:0};
@@ -1115,6 +1230,7 @@ function Player(){
     $$('.ans').forEach(b=>b.onclick=()=>{
       const a=+b.dataset.a;
       try{ P.conn && P.conn.send({t:'answer', qi:P.qi, a}); }catch(e){}
+      Sound.lock();
       navigator.vibrate?.(20);
       sLocked(a);
     });
@@ -1154,24 +1270,28 @@ function Player(){
       <div class="fb-card">${lines}<div class="gain">הצוות במקום <b class="n">${m.rank}</b> מתוך <bdi class="n">${m.of}</bdi></div>
       <div class="gain">ניקוד צוות: <b class="n">${fmt(m.teamScore)}</b></div></div>
       <p class="lead">הסתכלו על המסך</p>`);
+    Sound.reveal(!!m.correct);
     if(m.correct) navigator.vibrate?.([30,40,30]); else navigator.vibrate?.(80);
   }
   function sFinal(m){
     screenOf('final');
-    const won=m.rank===1;
+    const top=m.rank<=3;
+    const medal=m.rank===1?'מדליית זהב':m.rank===2?'מדליית כסף':m.rank===3?'מדליית ארד':'';
+    const title=m.rank===1?'מקום ראשון':m.rank===2?'מקום שני':m.rank===3?'מקום שלישי':('מקום '+m.rank+' מתוך '+m.of);
+    const msg=m.rank===1?'הצוות שלכם על הכתר':top?'על הפודיום. כל הכבוד!':'כל הכבוד על המסע. בפעם הבאה עוד צעד קדימה.';
     shell(`<div class="center">
-      <div class="badge-ico" style="--c:${m.color}">${icon(m.icon)}</div>
-      <p class="lead">${won?'קו הסיום':'סיום המסע'}</p>
-      <h2 id="fb-title">${won?'הצוות שלכם ניצח!':'מקום '+m.rank+' מתוך '+m.of}</h2>
+      <div class="badge-ico" style="--c:${m.color}">${m.rank===1?CROWN:icon(m.icon)}</div>
+      ${medal?`<p class="lead">${medal}</p>`:''}
+      <h2 id="fb-title">${title}</h2>
       <div class="bigteam" style="color:${m.color}">${esc(m.teamName)}</div>
-      <p>${m.reached?'המחט הגיעה לחלל התת־עכבישי':'כל הכבוד על המסע לאורך חוט השדרה'}</p>
+      <p>${msg}</p>
       <div class="statgrid">
         <div><b class="n">${fmt(m.score)}</b><small>הנקודות שלי</small></div>
         <div><b class="n">${m.correct}/${m.total}</b><small>תשובות נכונות</small></div>
         <div><b class="n">${fmt(m.teamScore)}</b><small>ניקוד הצוות</small></div>
       </div>
     </div>`);
-    if(won) burst(120, .5, .35);
+    if(top){ Sound.drum(m.rank); burst(70,.5,.32,[m.color,'#ffd76a','#fff']); }
   }
 
   if(P.pin.length===4 && localStorage.getItem(key('joined')) && localStorage.getItem(key('cid')) && localStorage.getItem(key('name')) && localStorage.getItem(key('team'))){
